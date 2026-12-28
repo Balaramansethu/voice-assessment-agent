@@ -112,9 +112,22 @@ def process_job(job_id: int) -> None:
             job.status = "COMPLETE"  # already graded (race with a manual/legacy path) — no-op
             return
         q = session.get(RoleQuestion, answer.question_id)
+        leased_to = job.lease_owner
 
         grade = asv._grade(q.prompt, q.expected_answer, q.key_points, answer.transcript)
         is_provider_error = isinstance(grade["reason"], str) and grade["reason"].startswith("provider_error:")
+
+        # The grading call above can run past the lease (it isn't renewed): re-check,
+        # with a row lock, that the lease is still ours before writing anything. If
+        # another worker reclaimed and re-claimed this job while we were grading, our
+        # result is stale — drop it instead of racing the other worker's write.
+        session.refresh(job, with_for_update=True)
+        if job.status != "RUNNING" or job.lease_owner != leased_to:
+            logger.info(
+                "job %s lease moved to %r during grading (was %r); discarding this grade",
+                job.id, job.lease_owner, leased_to,
+            )
+            return
 
         if is_provider_error and job.attempts + 1 < MAX_ATTEMPTS:
             job.attempts += 1
