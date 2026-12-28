@@ -509,7 +509,14 @@ def _summary(session: Session, s: AssessmentSession, questions: list,
     overall_score = round(sum(scores) / len(scores), 1) if scores else None
     overall_rating = _rating_band(overall_score)
     passed_count = sum(1 for r in rows if (r.score or 0) >= PASS_THRESHOLD)
-    overall_pass = overall_score is not None and overall_score >= PASS_THRESHOLD
+    # Fully graded = every seeded question has an answer row AND every row has a score.
+    # overall_pass/done must stay unknown/false on a partial or still-grading attempt —
+    # an answer-1-of-5 candidate who hangs up is NOT a pass just because the one scored
+    # answer cleared the threshold.
+    fully_graded = (len(questions) > 0 and len(rows) >= len(questions)
+                    and all(r.score is not None for r in rows))
+    overall_pass = (overall_score is not None and overall_score >= PASS_THRESHOLD
+                    if fully_graded else None)
 
     # Persist the aggregate exactly once, when the final answer has just been graded.
     # Grading is SILENT: these values are for the recruiter and never returned to the
@@ -524,7 +531,7 @@ def _summary(session: Session, s: AssessmentSession, questions: list,
         session.flush()
 
     return {
-        "ok": True, "done": True, "role": s.role,
+        "ok": True, "done": fully_graded, "role": s.role,
         "candidate_name": s.candidate_name,
         "total": len(questions), "answered": len(rows),
         "overall_score": overall_score, "overall_rating": overall_rating,
